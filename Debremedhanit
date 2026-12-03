@@ -1,0 +1,17 @@
+{
+  "name": "ምድሓን - ደብረ መድሃኒት ዓድዋ",
+  "short_name": "ምድሓን",
+  "description": "መንፈሳዊ መደብን ማሕበርን ደብረ መድሃኒት ዓድዋ",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#050507",
+  "theme_color": "#d4af37",
+  "icons": [
+    {
+      "src": "./logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
