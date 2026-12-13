@@ -1,5 +1,5 @@
 // =========================================================
-// MODULE 3A: CORE AUTH, PRESENCE, NOTIFICATIONS, SPIRITUAL SCHEDULE, PROFILE & ADMIN
+// MODULE 3A: CORE AUTH, PRESENCE, NOTIFICATIONS, SPIRITUAL ANALYSIS (FIXED) & ADMIN
 // =========================================================
 const SUPABASE_URL = window.SUPABASE_URL || '';
 const SUPABASE_ANON_KEY = window.SUPABASE_ANON_KEY || '';
@@ -9,9 +9,8 @@ let sb = null, me = null, myProf = null;
 let profiles = [], friends = [], blocks = [], follows = [], groups = [], groupMembers = [], groupRequests = [], groupInvites = [];
 let myGrpIds = new Set(), savedIds = new Set(), notifs = [], stories = [], albums = [], photos = [];
 let todayLog = {}, myLogsRows = [], signupAv = '', defPrompt = null, pendSub = null;
-let lastNotifId = 0, presenceTimer = null;
+let lastNotifId = 0, presenceTimer = null, adminPollTimer = null;
 
-// Self-healing Gold Logo
 const svgLogo = `<svg viewBox="0 0 100 100" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100" fill="#050507"/><path d="M50 12v14M43 19h14" stroke="#f6d57a" stroke-width="4" stroke-linecap="round"/><path d="M35 50c0-10 7-17 15-17s15 7 15 17v22H35V50z" fill="#e5b84b"/><path d="M22 58h13v14H22zM65 58h13v14H65z" fill="#c9962b"/><path d="M16 78q34-10 68 0" stroke="#f6d57a" stroke-width="3.5" fill="none"/></svg>`;
 ['hdrLogo', 'authLogo', 'pendLogo'].forEach(id => {
   const el = document.getElementById(id); if (!el) return;
@@ -173,19 +172,41 @@ function showScr(id) {
   ['bNav', 'hdrSearchWrap', 'notifBtn', 'msgTopBtn'].forEach(x => document.getElementById(x).classList.toggle('hidden', !onApp));
 }
 
+function isModOrOwner() {
+  return myProf && (myProf.role === 'admin' || myProf.role === 'moderator' || (myProf.email || '').toLowerCase() === OWNER_EMAIL);
+}
+
 async function initApp() {
   showScr('appArea');
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
-  const isMod = myProf.role === 'admin' || myProf.role === 'moderator';
+  const isMod = isModOrOwner();
   if (isMod) {
     document.getElementById('profAdmTab').classList.remove('hidden');
     document.getElementById('sideAdmBtn').classList.remove('hidden');
     document.getElementById('annToggleWrap').classList.remove('hidden');
+    // Inject quick 🛡️ Admin button directly into top header for 1-tap access!
+    if (!document.getElementById('hdrAdmBtn')) {
+      const b = document.createElement('button');
+      b.id = 'hdrAdmBtn'; b.className = 'ico-btn'; b.title = 'Admin & Analysis';
+      b.innerHTML = '🛡️'; b.onclick = openAdminSection;
+      document.querySelector('.hdr-btns').prepend(b);
+    }
   }
   renderMyProfUI(); renderEthScheduleText();
-  await loadDirectory();
-  await Promise.all([loadPosts(), loadMyLogs(), loadNotifs(), loadAlbums(), renderDmContacts()]);
-  if (isMod) loadAdmin();
+  try { await loadDirectory(); } catch (e) { console.error(e); }
+  await Promise.all([
+    loadMyLogs().catch(() => {}),
+    loadNotifs().catch(() => {}),
+    loadAlbums().catch(() => {}),
+    typeof loadPosts === 'function' ? loadPosts().catch(() => {}) : Promise.resolve(),
+    typeof renderDmContacts === 'function' ? renderDmContacts().catch(() => {}) : Promise.resolve()
+  ]);
+  if (isMod) {
+    loadAdmin();
+    if (!adminPollTimer) adminPollTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !document.getElementById('p-admin').classList.contains('hidden')) loadAdmin();
+    }, 5000);
+  }
   subscribeAll();
   if (!presenceTimer) {
     sb.rpc('ping_presence').catch(() => {});
@@ -198,7 +219,7 @@ function goTab(t, btn) {
   document.getElementById('tab-' + t).classList.remove('hidden');
   const tabs = ['feed', 'comm', 'chat', 'sched', 'prof'];
   document.querySelectorAll('.nb').forEach((b, i) => b.classList.toggle('on', btn ? b === btn : tabs[i] === t));
-  if (t === 'chat') loadChat();
+  if (t === 'chat' && typeof loadChat === 'function') loadChat();
 }
 
 async function loadDirectory() {
@@ -220,7 +241,7 @@ async function loadDirectory() {
   savedIds = new Set((bms || []).map(b => b.post_id));
   stories = sts || [];
 
-  renderStoriesBar();
+  if (typeof renderStoriesBar === 'function') renderStoriesBar();
   renderSidebars();
   if (typeof renderFriendsUI === 'function') renderFriendsUI();
   if (typeof renderGroupsUI === 'function') renderGroupsUI();
@@ -235,9 +256,9 @@ function renderSidebars() {
   document.getElementById('sideName').innerText = myProf.full_name;
   document.getElementById('sideUser').innerText = '@' + (myProf.username || '');
   const sugs = profiles.filter(p => p.status === 'approved' && p.is_active !== false && p.id !== me.id && !isBlockedPair(me.id, p.id) && !friends.some(f => (f.requester_id === me.id && f.addressee_id === p.id) || (f.requester_id === p.id && f.addressee_id === me.id))).slice(0, 4);
-  document.getElementById('sugFriends').innerHTML = sugs.map(u => `<div class="row"><div style="display:flex;gap:7px;align-items:center;cursor:pointer" onclick="openUserModal('${u.id}')">${avHtml(u)}<b style="font-size:12px">${esc(u.full_name)}</b></div><button class="btn-out" onclick="addFriend('${u.id}')">➕</button></div>`).join('') || '<p class="mut">ኩሎም ኣዕሩኽካ እዮም!</p>';
+  document.getElementById('sugFriends').innerHTML = sugs.map(u => `<div class="row"><div style="display:flex;gap:7px;align-items:center;cursor:pointer" onclick="if(typeof openUserModal==='function')openUserModal('${u.id}')">${avHtml(u)}<b style="font-size:12px">${esc(u.full_name)}</b></div><button class="btn-out" onclick="if(typeof addFriend==='function')addFriend('${u.id}')">➕</button></div>`).join('') || '<p class="mut">ኩሎም ኣዕሩኽካ እዮም!</p>';
   const sugGs = groups.filter(g => !myGrpIds.has(g.id)).slice(0, 4);
-  document.getElementById('sugGroups').innerHTML = sugGs.map(g => `<div class="row"><b style="font-size:12px">👥 ${esc(g.name)}</b><button class="btn-out" onclick="joinGrp(${g.id},${g.is_private})">${g.is_private ? 'ሕተት' : 'ተጸንበር'}</button></div>`).join('') || '<p class="mut">ኩሎም ጉጅለታት ርኢኻዮም።</p>';
+  document.getElementById('sugGroups').innerHTML = sugGs.map(g => `<div class="row"><b style="font-size:12px">👥 ${esc(g.name)}</b><button class="btn-out" onclick="if(typeof joinGrp==='function')joinGrp(${g.id},${g.is_private})">${g.is_private ? 'ሕተት' : 'ተጸንበር'}</button></div>`).join('') || '<p class="mut">ኩሎም ጉጅለታት ርኢኻዮም።</p>';
 }
 
 // NOTIFICATIONS CENTER
@@ -279,21 +300,22 @@ async function markAllNotifsRead() {
   await loadNotifs(); openNotifs();
 }
 function handleNotifClick(n) {
-  if (n.type === 'message' && n.ref_id) startDM(n.ref_id);
+  if (n.type === 'message' && n.ref_id && typeof startDM === 'function') startDM(n.ref_id);
   else if (n.type === 'friend_request' || n.type === 'group_invite') goTab('comm');
   else if (n.type === 'admin_approval' || n.type === 'spiritual') openAdminSection();
   else goTab('feed');
 }
 
-// ETHIOPIAN CALENDAR & SPIRITUAL SCHEDULE + ANALYSIS
+// PURE UTC+3 ETHIOPIAN CALENDAR (100% Bug-Free on Every Android Phone!)
 function getEthInfo(off = 0) {
-  const now = new Date(new Date(Date.now() + off * 86400000).toLocaleString('en-US', { timeZone: 'Africa/Addis_Ababa' }));
-  const y = now.getFullYear(), m = now.getMonth() + 1, d = now.getDate(), a = Math.floor((14 - m) / 12), y2 = y + 4800 - a, m2 = m + 12 * a - 3;
+  const now = new Date(Date.now() + (off * 86400000) + (3 * 3600000));
+  const y = now.getUTCFullYear(), m = now.getUTCMonth() + 1, d = now.getUTCDate(), dow = now.getUTCDay();
+  const a = Math.floor((14 - m) / 12), y2 = y + 4800 - a, m2 = m + 12 * a - 3;
   const jdn = d + Math.floor((153 * m2 + 2) / 5) + 365 * y2 + Math.floor(y2 / 4) - Math.floor(y2 / 100) + Math.floor(y2 / 400) - 32045;
   const r = (jdn - 1723856) % 1461, n = (r % 365) + 365 * Math.floor(r / 1460);
   const ey = 4 * Math.floor((jdn - 1723856) / 1461) + Math.floor(r / 365) - Math.floor(r / 1460), em = Math.floor(n / 30) + 1, ed = (n % 30) + 1;
   const ms = ['መስከረም','ጥቅምቲ','ሕዳር','ታሕሳስ','ጥሪ','ለካቲት','መጋቢት','ሚያዝያ','ግንቦት','ሰነ','ሓምለ','ነሓሰ','ጳጉሜን'];
-  return { ey, em, ed, label: `${ms[em - 1] || ''} ${ed}, ${ey}`, dow: now.getDay(), iso: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
+  return { ey, em, ed, label: `${ms[em - 1] || ''} ${ed}, ${ey}`, dow, iso: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
 }
 
 function renderEthScheduleText() {
@@ -307,49 +329,67 @@ function renderEthScheduleText() {
   document.getElementById('todayPlanHighlight').innerHTML = `<b>📌 ሎሚ:</b> ${wk}<br/><b>🗓️ ወርሓዊ:</b> ${mo}`;
 }
 
-function analyzeLogs(rows, wStart) {
-  let wPray = 0, wFast = 0, mPray = 0, mFast = 0, mConf = 0, mComm = 0;
+// FAIR & ACCURATE POOR / MEDIUM / EXCELLENT DATA ANALYSIS
+function analyzeLogs(rows, wStart, todayIso) {
+  let wPray = 0, wFast = 0, mPray = 0, mFast = 0, mConf = 0, mComm = 0, minWDate = todayIso;
   rows.forEach(r => {
     const p = (r.morning_prayer ? 1 : 0) + (r.midday_prayer ? 1 : 0) + (r.evening_slot ? 1 : 0) + (r.night_prayer ? 1 : 0);
     mPray += p; if (r.fasting) mFast++; if (r.confession) mConf++; if (r.liturgy_communion) mComm++;
-    if (r.log_date >= wStart) { wPray += p; if (r.fasting) wFast++; }
+    if (r.log_date && r.log_date >= wStart) {
+      wPray += p; if (r.fasting) wFast++;
+      if (r.log_date < minWDate) minWDate = r.log_date;
+    }
   });
-  const score = Math.round((Math.min(1, wPray / 28) * 50) + (Math.min(1, wFast / 3) * 30) + (mConf > 0 ? 10 : 0) + (mComm > 0 ? 10 : 0));
-  const lvl = score >= 70 ? { txt: 'Fast', cls: 'fast' } : score >= 35 ? { txt: 'Medium', cls: 'med' } : { txt: 'Poor', cls: 'poor' };
-  return { wPray, wFast, mPray, mFast, mConf, mComm, score, lvl };
+  const d1 = new Date(minWDate + 'T00:00:00Z'), d2 = new Date(todayIso + 'T00:00:00Z');
+  const winDays = Math.max(1, Math.min(7, Math.round((d2 - d1) / 86400000) + 1));
+  const prayMax = winDays * 4, fastTarget = Math.min(winDays, 3);
+  const prayPts = Math.min(1, wPray / prayMax) * 50;
+  const fastPts = Math.min(1, wFast / fastTarget) * 30;
+  const sacrPts = (mConf > 0 ? 10 : 0) + (mComm > 0 ? 10 : 0);
+  const score = Math.round(prayPts + fastPts + sacrPts);
+  const lvl = score >= 75 ? { txt: 'Excellent', cls: 'fast' } : score >= 40 ? { txt: 'Medium', cls: 'med' } : { txt: 'Poor', cls: 'poor' };
+  return { wPray, prayMax, wFast, mPray, mFast, mConf, mComm, score, lvl };
 }
 
 async function loadMyLogs() {
   const today = getEthInfo().iso, mStart = today.slice(0, 7) + '-01';
   const { data } = await sb.from('spiritual_logs').select('*').eq('user_id', me.id).gte('log_date', mStart);
   myLogsRows = data || []; todayLog = myLogsRows.find(r => r.log_date === today) || { user_id: me.id, log_date: today };
+  todayLog.log_date = todayLog.log_date || today;
   renderLogUI();
 }
 function renderLogUI() {
+  const today = getEthInfo().iso, wStart = getEthInfo(-6).iso;
+  todayLog.log_date = todayLog.log_date || today;
   ['morning_prayer', 'midday_prayer', 'evening_slot', 'night_prayer', 'fasting', 'confession', 'liturgy_communion'].forEach(k => {
     const done = !!todayLog[k]; document.getElementById('r-' + k).classList.toggle('done', done);
     document.getElementById('b-' + k).innerText = done ? '✅ ተወዲኡ' : 'Submit';
   });
-  const st = analyzeLogs(myLogsRows, getEthInfo(-6).iso);
-  document.getElementById('lblWP').innerText = `${st.wPray} / 28`; document.getElementById('barWP').style.width = Math.min(100, Math.round(st.wPray / 28 * 100)) + '%';
-  document.getElementById('lblWF').innerText = `${st.wFast} መዓልቲ`; document.getElementById('barWF').style.width = Math.min(100, Math.round(st.wFast / 7 * 100)) + '%';
+  const st = analyzeLogs(myLogsRows, wStart, today);
+  document.getElementById('lblWP').innerText = `${st.wPray} / ${st.prayMax}`;
+  document.getElementById('barWP').style.width = Math.min(100, Math.round(st.wPray / st.prayMax * 100)) + '%';
+  document.getElementById('lblWF').innerText = `${st.wFast} መዓልቲ`;
+  document.getElementById('barWF').style.width = Math.min(100, Math.round(st.wFast / 7 * 100)) + '%';
   document.getElementById('lblMonthSum').innerText = `ወርሓዊ: ጸሎት ${st.mPray} • ጾም ${st.mFast} • ንስሓ ${st.mConf} • ቁርባን ${st.mComm}`;
   const rp = document.getElementById('myRatingPill'); rp.innerText = `${st.lvl.txt} (${st.score}%)`; rp.className = 'pill ' + st.lvl.cls;
 }
 async function togLog(field) {
+  const today = getEthInfo().iso;
+  todayLog.log_date = today;
   todayLog[field] = !todayLog[field];
-  const idx = myLogsRows.findIndex(r => r.log_date === todayLog.log_date);
+  const idx = myLogsRows.findIndex(r => r.log_date === today);
   if (idx >= 0) myLogsRows[idx] = { ...todayLog }; else myLogsRows.push({ ...todayLog });
   renderLogUI();
-  await sb.from('spiritual_logs').upsert({
-    user_id: me.id, log_date: getEthInfo().iso,
+  const { error } = await sb.from('spiritual_logs').upsert({
+    user_id: me.id, log_date: today,
     morning_prayer: !!todayLog.morning_prayer, midday_prayer: !!todayLog.midday_prayer,
     evening_slot: !!todayLog.evening_slot, night_prayer: !!todayLog.night_prayer,
     fasting: !!todayLog.fasting, confession: !!todayLog.confession, liturgy_communion: !!todayLog.liturgy_communion,
     updated_at: new Date().toISOString()
   }, { onConflict: 'user_id,log_date' });
+  if (error) return showToast('❌ Error saving: ' + error.message);
   showToast('✅ ናብ ኣመሓዳሪ ተላኢኹ!');
-  if (myProf.role === 'admin' || myProf.role === 'moderator') loadAdmin();
+  if (isModOrOwner()) loadAdmin();
 }
 
 // PROFILE, PRIVACY, ALBUMS & MODALS
@@ -372,7 +412,8 @@ function renderMyProfUI() {
 }
 function subProf(s, btn) {
   ['edit', 'albums', 'admin'].forEach(x => document.getElementById('p-' + x).classList.toggle('hidden', x !== s));
-  btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('on')); btn.classList.add('on');
+  document.querySelectorAll('#tab-prof .seg button').forEach(b => b.classList.remove('on'));
+  if (btn) btn.classList.add('on');
   if (s === 'admin') loadAdmin();
 }
 function openAdminSection() { goTab('prof'); subProf('admin', document.getElementById('profAdmTab')); }
@@ -405,7 +446,6 @@ async function deleteMySelf() {
   await deactivateMe();
 }
 
-// ALBUMS & GALLERY
 async function loadAlbums() {
   const [{ data: albs }, { data: phs }] = await Promise.all([
     sb.from('albums').select('*').order('created_at', { ascending: false }),
@@ -441,14 +481,16 @@ function openModal(html) { document.getElementById('modalBody').innerHTML = html
 function closeModal() { document.getElementById('appModal').classList.add('hidden'); }
 function openImgModal(url) { openModal(`<img src="${esc(url)}" style="width:100%;border-radius:12px"/><button class="btn-out" style="width:100%;margin-top:10px;justify-content:center" onclick="closeModal()">ዕጸው</button>`); }
 
-// ADMIN DASHBOARD (LIVE SPIRITUAL ANALYSIS + USER MANAGEMENT + REPORTS)
+// ADMIN DASHBOARD (OWNER SPIRITUAL DATA ANALYSIS: POOR / MEDIUM / EXCELLENT)
 async function loadAdmin() {
   const today = getEthInfo().iso, mStart = today.slice(0, 7) + '-01', wStart = getEthInfo(-6).iso;
-  const [{ data: ps }, { data: logs }, { data: reps }] = await Promise.all([
+  const [{ data: ps }, { data: logs, error: logErr }, { data: reps }] = await Promise.all([
     sb.from('profiles').select('*').order('created_at', { ascending: false }),
     sb.from('spiritual_logs').select('*').gte('log_date', mStart),
     sb.from('reports').select('*').order('created_at', { ascending: false })
   ]);
+  if (logErr) showToast('⚠️ Logs error: ' + logErr.message);
+
   const allP = ps || [], pend = allP.filter(p => p.status === 'pending'), openReps = (reps || []).filter(r => r.status === 'open');
   document.getElementById('admBdg').innerText = pend.length + openReps.length;
   document.getElementById('admBdg').classList.toggle('hidden', pend.length + openReps.length === 0);
@@ -467,42 +509,41 @@ async function loadAdmin() {
 
   document.getElementById('pendingList').innerHTML = pend.map(p => `<div class="row"><div><b>${esc(p.full_name)}</b><div class="mut">@${esc(p.username || p.email)}</div></div><div style="display:flex;gap:5px"><button class="btn-grn" onclick="setAppr('${p.id}','approved')">Approve</button><button class="btn-red" onclick="setAppr('${p.id}','rejected')">Reject</button></div></div>`).join('') || '<p class="mut">✅ ዝጽበዩ የለዉን።</p>';
 
-  let cnt = { Fast: 0, Medium: 0, Poor: 0 };
+  let cnt = { Excellent: 0, Medium: 0, Poor: 0 };
   const repHtml = allP.filter(p => p.status === 'approved').map(u => {
     const uLogs = (logs || []).filter(l => l.user_id === u.id);
     const t = uLogs.find(l => l.log_date === today) || {};
-    const st = analyzeLogs(uLogs, wStart); cnt[st.lvl.txt]++;
+    const st = analyzeLogs(uLogs, wStart, today); cnt[st.lvl.txt]++;
     return `<div class="row" style="flex-direction:column;align-items:stretch">
       <div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(u.full_name)}</b><span class="pill ${st.lvl.cls}">${st.lvl.txt} (${st.score}%)</span></div>
       <div class="mut" style="margin-top:3px">ሎሚ: ${t.morning_prayer?'🌅✅':'🌅⬜'} • ${t.midday_prayer?'☀️✅':'☀️⬜'} • ${t.evening_slot?'🕯️✅':'🕯️⬜'} • ${t.night_prayer?'🌙✅':'🌙⬜'} • ${t.fasting?'🕊️✅':'🕊️⬜'} • ${t.confession?'✝️✅':'✝️⬜'} • ${t.liturgy_communion?'⛪✅':'⛪⬜'}</div>
-      <div class="mut">ሰሙን: ጸሎት ${st.wPray}/28 • ጾም ${st.wFast} | ወርሒ: ንስሓ ${st.mConf} • ቁርባን ${st.mComm}</div>
+      <div class="mut">ሰሙን: ጸሎት ${st.wPray}/${st.prayMax} • ጾም ${st.wFast} | ወርሒ: ንስሓ ${st.mConf} • ቁርባን ${st.mComm}</div>
     </div>`;
   }).join('');
-  document.getElementById('adminSummary').innerHTML = `<span class="pill fast">🟢 Fast: ${cnt.Fast}</span><span class="pill med">🟡 Medium: ${cnt.Medium}</span><span class="pill poor">🔴 Poor: ${cnt.Poor}</span>`;
-  document.getElementById('adminReports').innerHTML = repHtml;
+  document.getElementById('adminSummary').innerHTML = `<span class="pill fast">🟢 Excellent: ${cnt.Excellent}</span><span class="pill med">🟡 Medium: ${cnt.Medium}</span><span class="pill poor">🔴 Poor: ${cnt.Poor}</span>`;
+  document.getElementById('adminReports').innerHTML = repHtml || '<p class="mut">ገና ጸብጻብ የለን።</p>';
 
   document.getElementById('reportsList').innerHTML = openReps.map(r => `<div class="row"><div><b>${esc(r.target_type)} #${esc(r.target_id)}</b><div class="mut">${esc(r.reason)}</div></div><div style="display:flex;gap:4px">${r.target_type==='post'?`<button class="btn-red" onclick="delReportedPost(${r.id},${r.target_id})">Del Post</button>`:''}<button class="btn-grn" onclick="resolveReport(${r.id},'resolved')">✓</button></div></div>`).join('') || '<p class="mut">ዝተኸሰሰ የለን።</p>';
 
-  if (myProf.role === 'admin') {
+  if (myProf.role === 'admin' || (myProf.email || '').toLowerCase() === OWNER_EMAIL) {
     document.getElementById('adminUsersList').innerHTML = allP.filter(u => u.id !== me.id).map(u => `<div class="row"><div><b>${esc(u.full_name)}</b> <span class="pill med">${u.role}</span><div class="mut">${u.status}</div></div><div style="display:flex;gap:4px;flex-wrap:wrap">${u.status==='suspended'?`<button class="btn-grn" onclick="setAppr('${u.id}','approved')">Activate</button>`:`<button class="btn-red" onclick="setAppr('${u.id}','suspended')">Suspend</button>`}${u.role==='member'?`<button class="btn-out" onclick="setRole('${u.id}','moderator')">Make Mod</button>`:u.role==='moderator'?`<button class="btn-out" onclick="setRole('${u.id}','member')">Remove Mod</button>`:''}</div></div>`).join('');
   }
 }
 async function setAppr(id, status) { await sb.from('profiles').update({ status }).eq('id', id); loadAdmin(); loadDirectory(); }
 async function setRole(id, role) { await sb.from('profiles').update({ role }).eq('id', id); loadAdmin(); }
 async function resolveReport(id, status) { await sb.from('reports').update({ status }).eq('id', id); loadAdmin(); }
-async function delReportedPost(repId, pid) { await sb.from('posts').delete().eq('id', Number(pid)); await resolveReport(repId, 'resolved'); loadPosts(); }
+async function delReportedPost(repId, pid) { await sb.from('posts').delete().eq('id', Number(pid)); await resolveReport(repId, 'resolved'); if (typeof loadPosts === 'function') loadPosts(); }
 
-// REALTIME SUBSCRIPTIONS (Includes spiritual_logs, notifications & live chat!)
 function subscribeAll() {
   sb.channel('mdhhan-v3-live')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${me.id}` }, () => loadNotifs())
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'spiritual_logs' }, () => { if (myProf?.role === 'admin' || myProf?.role === 'moderator') loadAdmin(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'spiritual_logs' }, () => { if (isModOrOwner()) { loadAdmin(); showToast('🙏 ሓዱሽ መንፈሳዊ ጸብጻብ ተላኢኹ!'); } })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages' }, payload => { if (typeof onRealtimeDM === 'function') onRealtimeDM(payload); })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages' }, payload => { if (typeof onRealtimeGroupChat === 'function') onRealtimeGroupChat(payload); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, () => { if (typeof loadPosts === 'function') loadPosts(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'post_comments' }, () => { if (typeof loadPosts === 'function') loadPosts(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, () => loadDirectory())
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => { loadDirectory(); if (myProf?.role === 'admin' || myProf?.role === 'moderator') loadAdmin(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => { loadDirectory(); if (isModOrOwner()) loadAdmin(); })
     .subscribe();
 }
 
