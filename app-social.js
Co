@@ -1,0 +1,560 @@
+// =========================================================
+// MODULE 3B: STORIES, FEED, SEARCH, FRIENDS, GROUPS, LIVE MESSENGER & PROFILE MODAL
+// =========================================================
+let feedMode = 'all', activeGrp = null, postMedia = { imgs: [], file: null };
+let chatMode = 'dm', chatGrpId = null, dmUser = null, showArchived = false;
+let currentMsgs = [], replyTo = null, typingChannel = null, typingTimer = null, chatPollTimer = null;
+
+// ---------------- 24-HOUR STORIES ----------------
+function renderStoriesBar() {
+  const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+  const addCard = `<div class="st-item" onclick="openCreateStory()"><div class="st-ring"><div class="av">➕</div></div><div class="st-name">Story ወስኽ</div></div>`;
+  const list = stories.map(s => {
+    const u = pMap[s.user_id];
+    return `<div class="st-item" onclick="viewStory(${s.id})"><div class="st-ring">${avHtml(u)}</div><div class="st-name">${esc(u?.full_name || 'Member')}</div></div>`;
+  }).join('');
+  document.getElementById('storyStrip').innerHTML = addCard + list;
+}
+
+function openCreateStory() {
+  openModal(`
+    <h2>✨ ሓዱሽ 24-ሰዓት Story</h2>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+      <textarea id="stTxt" rows="3" placeholder="መንፈሳዊ ቃል ወይ ስእሊ ኣእቱ..."></textarea>
+      <label class="btn-out" style="cursor:pointer;justify-content:center">📸 ስእሊ ምረጽ (Optional)<input id="stFile" type="file" accept="image/*" class="hidden"/></label>
+      <select id="stBg"><option value="#1a1408">🖤 Black & Gold</option><option value="#10251a">💚 Dark Emerald</option><option value="#1a1026">💜 Royal Night</option></select>
+      <button class="btn" onclick="saveStory()">ኣሕትም (24h Story)</button>
+      <button class="btn-out" onclick="closeModal()">ዕጸው</button>
+    </div>`);
+}
+
+async function saveStory() {
+  const txt = document.getElementById('stTxt').value.trim(), f = document.getElementById('stFile').files[0], bg = document.getElementById('stBg').value;
+  if (!txt && !f) return;
+  let media_url = '';
+  if (f) media_url = await uploadStorage(await compressImg(f, 950, 0.72, false), 'jpg');
+  await sb.from('stories').insert({ user_id: me.id, text_content: txt, media_url, bg_color: bg });
+  closeModal(); loadDirectory(); showToast('✨ Story ተሓቲሙ (24 ሰዓት)!');
+}
+
+async function viewStory(sid) {
+  const s = stories.find(x => x.id === sid); if (!s) return;
+  const u = profiles.find(p => p.id === s.user_id);
+  await sb.from('story_views').upsert({ story_id: sid, viewer_id: me.id }, { onConflict: 'story_id,viewer_id' });
+  const [{ data: vs }, { data: rs }] = await Promise.all([
+    sb.from('story_views').select('*').eq('story_id', sid),
+    sb.from('story_reactions').select('*').eq('story_id', sid)
+  ]);
+  const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+  const viewersTxt = s.user_id === me.id ? `<div class="mut" style="margin-top:6px">👁️ ዝረኣይዎ (${(vs||[]).length}): ${(vs||[]).map(v => esc(pMap[v.viewer_id]?.full_name)).join(', ')}</div>` : '';
+  openModal(`
+    <div style="background:${esc(s.bg_color||'#121218')};padding:14px;border-radius:12px;text-align:center">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <div style="display:flex;gap:8px;align-items:center">${avHtml(u)}<b>${esc(u?.full_name)}</b></div>
+        ${s.user_id === me.id || myProf.role === 'admin' ? `<button class="btn-red" onclick="delStory(${s.id})">🗑️</button>` : ''}
+      </div>
+      ${s.media_url ? `<img src="${esc(s.media_url)}" style="max-height:300px;width:100%;object-fit:contain;border-radius:10px;margin-bottom:8px"/>` : ''}
+      ${s.text_content ? `<div style="font-size:16px;font-weight:700;padding:12px 4px">${esc(s.text_content)}</div>` : ''}
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:8px">
+        ${['🙏','❤️','🔥'].map(r => `<button class="btn-out" onclick="reactStory(${s.id},'${r}')">${r} ${(rs||[]).filter(x=>x.reaction===r).length}</button>`).join('')}
+      </div>
+      ${viewersTxt}
+    </div>
+    ${s.user_id !== me.id ? `<div style="display:flex;gap:6px;margin-top:8px"><input id="stRepIn" type="text" placeholder="ን Story መልሲ ጽሓፍ..."/><button class="btn" onclick="replyStory('${s.user_id}',${s.id})">ልኣኽ</button></div>` : ''}
+    <button class="btn-out" style="width:100%;margin-top:8px;justify-content:center" onclick="closeModal()">ዕጸው</button>`);
+}
+async function reactStory(sid, r) { await sb.from('story_reactions').upsert({ story_id: sid, user_id: me.id, reaction: r }, { onConflict: 'story_id,user_id' }); viewStory(sid); }
+async function replyStory(uid, sid) {
+  const txt = document.getElementById('stRepIn').value.trim(); if (!txt) return;
+  await sb.from('direct_messages').insert({ sender_id: me.id, receiver_id: uid, message: `✨ [Story Reply]: ${txt}` });
+  closeModal(); showToast('💬 መልሲ Story ተላኢኹ!');
+}
+async function delStory(sid) { await sb.from('stories').delete().eq('id', sid); closeModal(); loadDirectory(); }
+
+// ---------------- FEED, MULTI-PHOTO, REPLIES, SHARE & REPORT ----------------
+function setFeedMode(m, btn) {
+  feedMode = m;
+  btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('on')); btn.classList.add('on');
+  loadPosts();
+}
+
+async function pickPostImages(inp) {
+  const files = Array.from(inp.files || []).slice(0, 4);
+  if (!files.length) return;
+  postMedia.imgs = [];
+  for (const f of files) postMedia.imgs.push(await compressImg(f, 950, 0.72, false));
+  renderMediaPrev();
+}
+function pickPostFile(inp) {
+  const f = inp.files[0]; if (!f) return;
+  if (f.size > 2097152) return alert('ፋይል/ቪድዮ ካብ 2 MB ክዓቢ የብሉን (Free Storage Limit)። ነዊሕ ቪድዮ ብ 🔗 ሊንክ (YouTube/Drive) ኣእቱ።');
+  postMedia.file = f; renderMediaPrev();
+}
+function renderMediaPrev() {
+  const box = document.getElementById('mediaPrev');
+  if (!postMedia.imgs.length && !postMedia.file) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div class="media-grid">${postMedia.imgs.map(b => `<img src="${URL.createObjectURL(b)}"/>`).join('')}</div>
+    ${postMedia.file ? `<div class="file-pill"><span>📎 ${esc(postMedia.file.name)}</span></div>` : ''}
+    <button class="btn-red" onclick="clearMedia()">✕ ኩሉ ኣልግስ</button>`;
+}
+function clearMedia() { postMedia = { imgs: [], file: null }; renderMediaPrev(); }
+
+async function createPost() {
+  const txt = document.getElementById('postIn').value.trim();
+  const link_url = document.getElementById('postLinkIn').value.trim();
+  if (!txt && !postMedia.imgs.length && !postMedia.file && !link_url) return;
+  const btn = document.getElementById('postBtn'); btn.disabled = true; btn.innerText = '⏳...';
+  try {
+    const media_urls = [];
+    for (const blob of postMedia.imgs) media_urls.push(await uploadStorage(blob, 'jpg'));
+    let media_url = '', media_type = '', media_name = '';
+    if (media_urls.length) { media_url = media_urls[0]; media_type = 'image'; }
+    if (postMedia.file) {
+      const ext = postMedia.file.name.split('.').pop() || 'bin';
+      media_url = await uploadStorage(postMedia.file, ext);
+      media_type = 'file'; media_name = postMedia.file.name;
+    }
+    const priv = activeGrp ? 'group' : document.getElementById('postPriv').value;
+    const is_announcement = !!document.getElementById('annChk')?.checked;
+    await sb.from('posts').insert({
+      user_id: me.id, author_name: myProf.full_name, content: txt, privacy: priv,
+      group_id: activeGrp ? activeGrp.id : null, media_url, media_type, media_name,
+      media_urls, link_url, is_announcement
+    });
+    document.getElementById('postIn').value = '';
+    document.getElementById('postLinkIn').value = '';
+    document.getElementById('postLinkIn').classList.add('hidden');
+    if (document.getElementById('annChk')) document.getElementById('annChk').checked = false;
+    clearMedia(); loadPosts();
+  } catch (e) { alert('Post error: ' + e.message); }
+  btn.disabled = false; btn.innerText = 'ኣሕትም';
+}
+
+async function loadPosts() {
+  let q = sb.from('posts').select('*').order('is_pinned', { ascending: false }).order('created_at', { ascending: false }).limit(50);
+  if (activeGrp) q = q.eq('group_id', activeGrp.id);
+  const [{ data: posts }, { data: likes }, { data: cmts }, { data: clikes }] = await Promise.all([
+    q, sb.from('post_likes').select('*'), sb.from('post_comments').select('*').order('created_at'), sb.from('comment_likes').select('*')
+  ]);
+  const all = posts || [], pMap = Object.fromEntries(profiles.map(p => [p.id, p])), gMap = Object.fromEntries(groups.map(g => [g.id, g])), postMap = Object.fromEntries(all.map(p => [p.id, p]));
+  let filtered = all;
+  if (!activeGrp) {
+    if (feedMode === 'friends') filtered = all.filter(p => areFriends(me.id, p.user_id) || p.user_id === me.id);
+    else if (feedMode === 'ann') filtered = all.filter(p => p.is_announcement);
+    else if (feedMode === 'saved') filtered = all.filter(p => savedIds.has(p.id));
+  }
+  document.getElementById('feedList').innerHTML = filtered.map(p => postCard(p, pMap[p.user_id], gMap[p.group_id], postMap[p.shared_post_id], likes || [], cmts || [], clikes || [])).join('') || '<p class="mut" style="text-align:center;padding:20px">ገና ሓበሬታ የለን።</p>';
+}
+
+function postCard(p, au, grp, sharedP, likes, cmts, clikes) {
+  const pL = likes.filter(l => l.post_id === p.id), myR = pL.find(l => l.user_id === me.id)?.reaction || '';
+  const pC = cmts.filter(c => c.post_id === p.id);
+  const imgs = Array.isArray(p.media_urls) && p.media_urls.length ? p.media_urls : (p.media_type === 'image' && p.media_url ? [p.media_url] : []);
+  const priv = p.privacy === 'friends' ? '👥 ኣዕሩኽ' : p.privacy === 'only_me' ? '🔒 ንዓይ' : p.privacy === 'group' ? `👥 ${esc(grp?.name || 'ጉጅለ')}` : '🌍 ኩሎም';
+  const canEdit = p.user_id === me.id, canDel = canEdit || myProf.role === 'admin' || myProf.role === 'moderator';
+  const canPin = activeGrp && (myProf.role === 'admin' || groupMembers.some(m => m.group_id === activeGrp.id && m.user_id === me.id && ['owner','admin','moderator'].includes(m.role)));
+
+  const renderCmt = (c, isRep = false) => {
+    const cL = clikes.filter(x => x.comment_id === c.id), liked = cL.some(x => x.user_id === me.id);
+    return `<div class="cmt ${isRep ? 'cmt-reply' : ''}">
+      <b>${esc(c.author_name)}:</b> ${esc(c.content)}
+      <div style="display:flex;gap:10px;margin-top:3px;font-size:11px">
+        <button class="btn-ghost" style="padding:1px 4px" onclick="likeCmt(${c.id},${liked})">${liked ? '❤️' : '🤍'} (${cL.length})</button>
+        ${isRep ? '' : `<button class="btn-ghost" style="padding:1px 4px" onclick="replyCmt(${p.id},${c.id},'${esc(c.author_name)}')">↩️ Reply</button>`}
+      </div>
+    </div>`;
+  };
+
+  return `<div class="card" id="post-${p.id}">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <div style="display:flex;gap:9px;align-items:center" onclick="openUserModal('${p.user_id}')">
+        ${avHtml(au || { full_name: p.author_name })}
+        <div>
+          <b style="font-size:13.5px;cursor:pointer">${esc(au?.full_name || p.author_name)} ${au?.role==='admin'?'<span class="pill med">Owner</span>':''} ${p.is_pinned?'<span class="pill fast">📌 Pinned</span>':''} ${p.is_announcement?'<span class="pill med">📢 ምልክታ</span>':''}</b>
+          <div class="mut" style="font-size:10.5px">${new Date(p.created_at).toLocaleString()} • ${priv}</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:2px">
+        <button class="btn-ghost" onclick="togSave(${p.id})" title="Save">${savedIds.has(p.id)?'🔖':'📑'}</button>
+        ${canPin ? `<button class="btn-ghost" onclick="pinPost(${p.id},${!p.is_pinned})">📌</button>` : ''}
+        ${canEdit ? `<button class="btn-ghost" onclick="editPost(${p.id})">✏️</button>` : ''}
+        ${canDel ? `<button class="btn-ghost" onclick="delPost(${p.id})">🗑️</button>` : `<button class="btn-ghost" onclick="reportTarget('post','${p.id}')">🚩</button>`}
+      </div>
+    </div>
+    ${p.content ? `<div style="font-size:14px;line-height:1.5;white-space:pre-wrap;margin-bottom:6px">${esc(p.content)}</div>` : ''}
+    ${p.link_url ? `<a href="${esc(p.link_url)}" target="_blank" class="file-pill"><span>🔗 ${esc(p.link_url)}</span><span>↗️ ክፈት</span></a>` : ''}
+    ${imgs.length ? `<div class="media-grid">${imgs.map(u => `<img src="${esc(u)}" onclick="openImgModal('${esc(u)}')"/>`).join('')}</div>` : ''}
+    ${p.media_type === 'file' && p.media_url ? `<a href="${esc(p.media_url)}" target="_blank" class="file-pill"><span>📎 ${esc(p.media_name || 'File')}</span><span>⬇️ ክፈት</span></a>` : ''}
+    ${sharedP ? `<div class="shared-box"><b style="font-size:12px">🔁 ${esc(sharedP.author_name)}</b><div class="mut">${esc(sharedP.content)}</div></div>` : ''}
+    <div class="p-bar">
+      <button class="btn-ghost ${myR==='amen'?'on':''}" onclick="reactPost(${p.id},'amen','${myR}')">🙏 (${pL.filter(x=>x.reaction==='amen').length})</button>
+      <button class="btn-ghost ${myR==='love'?'on':''}" onclick="reactPost(${p.id},'love','${myR}')">❤️ (${pL.filter(x=>x.reaction==='love').length})</button>
+      <button class="btn-ghost ${myR==='like'?'on':''}" onclick="reactPost(${p.id},'like','${myR}')">👍 (${pL.filter(x=>x.reaction==='like').length})</button>
+      <button class="btn-ghost" onclick="sharePost(${p.id})">🔁 (${pC.length}💬)</button>
+      <button class="btn-ghost" onclick="copyPostLink(${p.id})">🔗</button>
+    </div>
+    ${pC.filter(c => !c.parent_id).map(c => renderCmt(c, false) + pC.filter(r => r.parent_id === c.id).map(r => renderCmt(r, true)).join('')).join('')}
+    <div style="display:flex;gap:6px;margin-top:7px"><input id="c-${p.id}" type="text" placeholder="ርእይቶ ጽሓፍ..." style="padding:7px"/><button class="btn-out" onclick="addCmt(${p.id})">ልኣኽ</button></div>
+  </div>`;
+}
+
+async function reactPost(pid, r, cur) {
+  if (cur === r) await sb.from('post_likes').delete().match({ post_id: pid, user_id: me.id });
+  else await sb.from('post_likes').upsert({ post_id: pid, user_id: me.id, reaction: r }, { onConflict: 'post_id,user_id' });
+  loadPosts();
+}
+async function addCmt(pid, parent_id = null) {
+  const el = document.getElementById('c-' + pid), t = el?.value.trim(); if (!t) return;
+  el.value = ''; await sb.from('post_comments').insert({ post_id: pid, user_id: me.id, author_name: myProf.full_name, content: t, parent_id }); loadPosts();
+}
+async function replyCmt(pid, cid, author) {
+  const txt = prompt(`መልሲ ን ${author}:`); if (!txt?.trim()) return;
+  await sb.from('post_comments').insert({ post_id: pid, user_id: me.id, author_name: myProf.full_name, content: txt.trim(), parent_id: cid }); loadPosts();
+}
+async function likeCmt(cid, liked) {
+  if (liked) await sb.from('comment_likes').delete().match({ comment_id: cid, user_id: me.id });
+  else await sb.from('comment_likes').insert({ comment_id: cid, user_id: me.id });
+  loadPosts();
+}
+async function editPost(pid) {
+  const t = prompt('ሓዱሽ ጽሑፍ:'); if (!t?.trim()) return;
+  await sb.from('posts').update({ content: t.trim(), updated_at: new Date().toISOString() }).eq('id', pid); loadPosts();
+}
+async function delPost(pid) { if (!confirm('ጽሑፍ ክትስርዞ?')) return; await sb.from('posts').delete().eq('id', pid); loadPosts(); }
+async function pinPost(pid, val) { await sb.from('posts').update({ is_pinned: val }).eq('id', pid); loadPosts(); }
+async function togSave(pid) {
+  if (savedIds.has(pid)) await sb.from('post_bookmarks').delete().match({ post_id: pid, user_id: me.id });
+  else await sb.from('post_bookmarks').insert({ post_id: pid, user_id: me.id });
+  await loadDirectory(); loadPosts();
+}
+async function sharePost(pid) {
+  const note = prompt('ሓሳብ ወስኽ (Optional):') || '';
+  await sb.from('posts').insert({ user_id: me.id, author_name: myProf.full_name, content: note, shared_post_id: pid, privacy: 'public' });
+  loadPosts(); showToast('🔁 ተካፊሉ!');
+}
+function copyPostLink(pid) { navigator.clipboard?.writeText(`${location.origin}${location.pathname}#post-${pid}`); showToast('🔗 Link ተቐዲሑ!'); }
+async function reportTarget(type, id) {
+  const reason = prompt('ምኽንያት ሪፖርት (Reason):'); if (!reason?.trim()) return;
+  await sb.from('reports').insert({ reporter_id: me.id, target_type: type, target_id: String(id), reason: reason.trim() });
+  showToast('🚩 ናብ ኣመሓዳሪ ተላኢኹ!');
+}
+
+// ---------------- GLOBAL SEARCH ----------------
+async function runGlobalSearch() {
+  const q = document.getElementById('globalSearchIn').value.trim().toLowerCase(); if (!q) return;
+  goTab('search');
+  const [{ data: posts }, { data: phs }] = await Promise.all([sb.from('posts').select('*').ilike('content', `%${q}%`).limit(20), sb.from('photos').select('*').limit(30)]);
+  const pRes = profiles.filter(p => p.status === 'approved' && !isBlockedPair(me.id, p.id) && (p.full_name.toLowerCase().includes(q) || (p.username || '').toLowerCase().includes(q)));
+  const gRes = groups.filter(g => g.name.toLowerCase().includes(q) || (g.description || '').toLowerCase().includes(q));
+  document.getElementById('searchResults').innerHTML = `
+    <h3>👤 ሰባት (${pRes.length})</h3>${pRes.map(u => `<div class="row" onclick="openUserModal('${u.id}')"><div style="display:flex;gap:8px;align-items:center">${avHtml(u)}<b>${esc(u.full_name)} (@${esc(u.username)})</b></div><span>→</span></div>`).join('') || '<p class="mut">የለን</p>'}
+    <h3 style="margin-top:10px">👥 ጉጅለታት (${gRes.length})</h3>${gRes.map(g => `<div class="row"><b>${esc(g.name)}</b><button class="btn-out" onclick="joinGrp(${g.id},${g.is_private})">ክፈት/ሕተት</button></div>`).join('') || '<p class="mut">የለን</p>'}
+    <h3 style="margin-top:10px">📰 ጽሑፋት (${(posts||[]).length})</h3>${(posts || []).map(p => `<div class="row"><div><b>${esc(p.author_name)}</b><div class="mut">${esc(p.content)}</div></div></div>`).join('') || '<p class="mut">የለን</p>'}
+    <h3 style="margin-top:10px">📸 ስእልታት</h3><div class="media-grid">${(phs || []).slice(0, 6).map(ph => `<img src="${esc(ph.image_url)}" onclick="openImgModal('${esc(ph.image_url)}')"/>`).join('')}</div>`;
+}
+
+// ---------------- FRIENDS, FOLLOWS, BLOCKS & USER MODAL ----------------
+function subComm(s, btn) {
+  ['friends', 'requests', 'groups', 'blocks'].forEach(x => document.getElementById('sub-' + x).classList.toggle('hidden', x !== s));
+  btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('on')); btn.classList.add('on');
+}
+function fStatus(uid) {
+  const f = friends.find(x => (x.requester_id === me.id && x.addressee_id === uid) || (x.requester_id === uid && x.addressee_id === me.id));
+  return f ? { st: f.status, row: f, inc: f.addressee_id === me.id } : { st: 'none' };
+}
+function mutualCount(uid) {
+  const myF = new Set(friends.filter(f => f.status === 'accepted' && (f.requester_id === me.id || f.addressee_id === me.id)).map(f => f.requester_id === me.id ? f.addressee_id : f.requester_id));
+  return friends.filter(f => f.status === 'accepted' && (f.requester_id === uid || f.addressee_id === uid)).filter(f => myF.has(f.requester_id === uid ? f.addressee_id : f.requester_id)).length;
+}
+
+function renderFriendsUI() {
+  const pMap = Object.fromEntries(profiles.map(p => [p.id, p])), gMap = Object.fromEntries(groups.map(g => [g.id, g]));
+  const reqs = friends.filter(f => f.addressee_id === me.id && f.status === 'pending');
+  const sent = friends.filter(f => f.requester_id === me.id && f.status === 'pending');
+  const myInvs = groupInvites.filter(i => i.invitee_id === me.id && i.status === 'pending');
+  const totBdg = reqs.length + myInvs.length;
+  document.getElementById('reqBdg').innerText = totBdg; document.getElementById('reqBdg').classList.toggle('hidden', totBdg === 0);
+
+  document.getElementById('fReqList').innerHTML = reqs.map(r => `<div class="row"><div style="display:flex;gap:8px;align-items:center">${avHtml(pMap[r.requester_id])}<b>${esc(pMap[r.requester_id]?.full_name)}</b></div><div style="display:flex;gap:4px"><button class="btn-grn" onclick="respFriend(${r.id},'accepted')">ተቐበል</button><button class="btn-red" onclick="respFriend(${r.id},'declined')">ንጸግ</button></div></div>`).join('') || '<p class="mut">የለን</p>';
+  document.getElementById('fSentList').innerHTML = sent.map(r => `<div class="row"><b>${esc(pMap[r.addressee_id]?.full_name)}</b><button class="btn-red" onclick="cancelFriend(${r.id})">ሰርዝ (Cancel)</button></div>`).join('') || '<p class="mut">የለን</p>';
+  document.getElementById('grpInvList').innerHTML = myInvs.map(i => `<div class="row"><b>👥 ${esc(gMap[i.group_id]?.name)}</b><div style="display:flex;gap:4px"><button class="btn-grn" onclick="respGrpInv(${i.id},${i.group_id},'accepted')">ተጸንበር</button><button class="btn-red" onclick="respGrpInv(${i.id},${i.group_id},'declined')">ንጸግ</button></div></div>`).join('') || '<p class="mut">የለን</p>';
+  document.getElementById('blockedList').innerHTML = blocks.filter(b => b.blocker_id === me.id).map(b => `<div class="row"><b>${esc(pMap[b.blocked_id]?.full_name)}</b><button class="btn-out" onclick="unblockUser('${b.blocked_id}')">Unblock</button></div>`).join('') || '<p class="mut">ዝተኣገደ የለን</p>';
+  renderMembers();
+}
+
+function renderMembers() {
+  const q = (document.getElementById('memSearch').value || '').toLowerCase();
+  document.getElementById('memList').innerHTML = profiles.filter(p => p.status === 'approved' && p.is_active !== false && p.id !== me.id && !isBlockedPair(me.id, p.id) && (p.full_name.toLowerCase().includes(q) || (p.username || '').toLowerCase().includes(q))).map(u => {
+    const fs = fStatus(u.id), mut = mutualCount(u.id);
+    let act = u.allow_friend_requests === false ? '<span class="mut">🔒</span>' : `<button class="btn-out" onclick="addFriend('${u.id}')">➕ Add Friend</button>`;
+    if (fs.st === 'pending' && !fs.inc) act = `<button class="btn-red" onclick="cancelFriend(${fs.row.id})">⏳ Cancel</button>`;
+    else if (fs.st === 'pending' && fs.inc) act = `<button class="btn-grn" onclick="respFriend(${fs.row.id},'accepted')">ተቐበል</button>`;
+    else if (fs.st === 'accepted') act = `<button class="btn-out" onclick="startDM('${u.id}')">💬 መልእኽቲ</button>`;
+    return `<div class="row"><div style="display:flex;gap:8px;align-items:center;cursor:pointer" onclick="openUserModal('${u.id}')">${avHtml(u)}<div><b>${esc(u.full_name)}</b><div class="mut">@${esc(u.username)} ${mut ? `• ${mut} ሓባራዊ ኣዕሩኽ` : ''}</div></div></div>${act}</div>`;
+  }).join('') || '<p class="mut">ሰብ ኣይተረኽበን</p>';
+}
+
+async function addFriend(uid) { await sb.from('friendships').upsert({ requester_id: me.id, addressee_id: uid, status: 'pending' }, { onConflict: 'requester_id,addressee_id' }); loadDirectory(); }
+async function respFriend(id, status) { await sb.from('friendships').update({ status }).eq('id', id); loadDirectory(); }
+async function cancelFriend(id) { await sb.from('friendships').delete().eq('id', id); loadDirectory(); }
+async function unfriend(id) { await sb.from('friendships').delete().eq('id', id); closeModal(); loadDirectory(); }
+async function toggleFollow(uid, isFol) {
+  if (isFol) await sb.from('follows').delete().match({ follower_id: me.id, following_id: uid });
+  else await sb.from('follows').insert({ follower_id: me.id, following_id: uid });
+  openUserModal(uid);
+}
+async function blockUser(uid) { if (!confirm('ነዚ ሰብ ክትኣግዶ (Block) ርግጸኛ ዲኻ?')) return; await sb.from('blocks').insert({ blocker_id: me.id, blocked_id: uid }); closeModal(); loadDirectory(); loadPosts(); }
+async function unblockUser(uid) { await sb.from('blocks').delete().match({ blocker_id: me.id, blocked_id: uid }); loadDirectory(); }
+
+function openUserModal(uid) {
+  const u = profiles.find(p => p.id === uid); if (!u || isBlockedPair(me.id, uid)) return;
+  const fs = fStatus(uid), isFol = follows.some(f => f.follower_id === me.id && f.following_id === uid);
+  const frCnt = friends.filter(f => f.status === 'accepted' && (f.requester_id === uid || f.addressee_id === uid)).length;
+  const canMsg = u.privacy_messages !== 'friends' || fs.st === 'accepted';
+  openModal(`
+    <div class="cov" style="${u.cover_url ? `background-image:url('${esc(u.cover_url)}')` : ''}"></div>
+    <div style="text-align:center;margin-top:-38px">
+      <div style="display:inline-block">${avHtml(u, 'lg')}</div>
+      <h2>${esc(u.full_name)}</h2>
+      <div class="mut">@${esc(u.username)} • ኣዕሩኽ: ${u.privacy_friends==='only_me'&&uid!==me.id?'🔒':frCnt}</div>
+      <p class="mut" style="margin-top:4px">${esc(u.bio || '')} ${u.location ? `• 📍 ${esc(u.location)}` : ''} ${u.education ? `• 🎓 ${esc(u.education)}` : ''}</p>
+      ${uid !== me.id ? `<div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:12px">
+        ${fs.st==='accepted' ? `<button class="btn-red" onclick="unfriend(${fs.row.id})">Unfriend</button>` : fs.st==='none'&&u.allow_friend_requests!==false ? `<button class="btn" onclick="addFriend('${u.id}');closeModal()">➕ Add Friend</button>` : ''}
+        <button class="btn-out" onclick="toggleFollow('${u.id}',${isFol})">${isFol ? '✓ Following' : '+ Follow'}</button>
+        ${canMsg ? `<button class="btn" onclick="closeModal();startDM('${u.id}')">🔒 መልእኽቲ</button>` : ''}
+        <button class="btn-red" onclick="blockUser('${u.id}')">🚫 Block</button>
+      </div>` : ''}
+      <button class="btn-out" style="width:100%;margin-top:12px;justify-content:center" onclick="closeModal()">ዕጸው</button>
+    </div>`);
+}
+
+// ---------------- GROUPS ----------------
+async function createGroup() {
+  const name = document.getElementById('gNameIn').value.trim(), description = document.getElementById('gDescIn').value.trim(), is_private = document.getElementById('gPrivIn').value === 'true';
+  if (!name) return;
+  document.getElementById('gNameIn').value = ''; document.getElementById('gDescIn').value = '';
+  await sb.from('groups').insert({ name, description, is_private, created_by: me.id });
+  loadDirectory();
+}
+function renderGroupsUI() {
+  const myGs = groups.filter(g => myGrpIds.has(g.id));
+  const sel = document.getElementById('grpChatSel');
+  sel.innerHTML = `<option value="">🌐 ኩሉ ማሕበር</option>` + myGs.map(g => `<option value="${g.id}">👥 ${esc(g.name)}</option>`).join('');
+  sel.classList.toggle('hidden', chatMode !== 'public' || myGs.length === 0);
+
+  document.getElementById('grpList').innerHTML = groups.map(g => {
+    const j = myGrpIds.has(g.id), req = groupRequests.some(r => r.group_id === g.id && r.user_id === me.id && r.status === 'pending');
+    const act = j ? `<button class="btn" onclick="enterGroup(${g.id})">ክፈት</button><button class="btn-red" onclick="leaveGrp(${g.id})">ውጻእ</button>` : req ? `<span class="mut">⏳ ሕቶ ተላኢኹ</span>` : `<button class="btn-out" onclick="joinGrp(${g.id},${g.is_private})">${g.is_private ? '🔒 ሕተት' : 'ተጸንበር'}</button>`;
+    return `<div class="row"><div><b>${g.is_private?'🔒':'👥'} ${esc(g.name)}</b><div class="mut">${esc(g.description)}</div></div><div style="display:flex;gap:4px">${act}</div></div>`;
+  }).join('') || '<p class="mut">ገና ጉጅለ የለን።</p>';
+}
+async function joinGrp(gid, isPriv) {
+  if (isPriv) { await sb.from('group_requests').upsert({ group_id: gid, user_id: me.id, status: 'pending' }, { onConflict: 'group_id,user_id' }); showToast('⏳ ሕቶ ጉጅለ ተላኢኹ!'); }
+  else await sb.from('group_members').insert({ group_id: gid, user_id: me.id });
+  loadDirectory();
+}
+async function leaveGrp(gid) { await sb.from('group_members').delete().match({ group_id: gid, user_id: me.id }); loadDirectory(); }
+async function respGrpInv(id, gid, status) {
+  await sb.from('group_invitations').update({ status }).eq('id', id);
+  if (status === 'accepted') await sb.from('group_members').insert({ group_id: gid, user_id: me.id });
+  loadDirectory();
+}
+function enterGroup(gid) {
+  activeGrp = groups.find(g => g.id === gid); if (!activeGrp) return;
+  const isMod = myProf.role === 'admin' || groupMembers.some(m => m.group_id === gid && m.user_id === me.id && ['owner','admin','moderator'].includes(m.role));
+  const bar = document.getElementById('grpBar'); bar.classList.remove('hidden');
+  bar.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><div><b style="color:var(--gold)">👥 ${esc(activeGrp.name)}</b><div class="mut">${esc(activeGrp.description)}</div></div><div style="display:flex;gap:4px"><button class="btn-out" onclick="openGroupChat()">💬</button><button class="btn-out" onclick="openGroupManageModal(${isMod})">⚙️</button><button class="btn-out" onclick="exitGroup()">✕</button></div></div>`;
+  document.getElementById('postPriv').classList.add('hidden');
+  goTab('feed'); loadPosts();
+}
+function exitGroup() { activeGrp = null; document.getElementById('grpBar').classList.add('hidden'); document.getElementById('postPriv').classList.remove('hidden'); loadPosts(); }
+function openGroupChat() { if (!activeGrp) return; chatGrpId = activeGrp.id; setChatMode('public'); goTab('chat'); }
+
+function openGroupManageModal(isMod) {
+  const g = activeGrp; if (!g) return;
+  const mems = groupMembers.filter(m => m.group_id === g.id), reqs = groupRequests.filter(r => r.group_id === g.id && r.status === 'pending');
+  const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+  const invOpts = profiles.filter(p => p.status === 'approved' && !mems.some(m => m.user_id === p.id)).map(p => `<option value="${p.id}">${esc(p.full_name)}</option>`).join('');
+  openModal(`
+    <h2>👥 ${esc(g.name)}</h2>
+    ${invOpts ? `<div style="display:flex;gap:6px;margin:8px 0"><select id="invSel">${invOpts}</select><button class="btn" onclick="inviteToGrp(${g.id})">ዓድም</button></div>` : ''}
+    ${isMod && reqs.length ? `<h3>⏳ ሕቶታት</h3>${reqs.map(r=>`<div class="row"><b>${esc(pMap[r.user_id]?.full_name)}</b><button class="btn-grn" onclick="apprGrpReq(${r.id},${g.id},'${r.user_id}')">Approve</button></div>`).join('')}` : ''}
+    <h3 style="margin-top:8px">ኣባላት (${mems.length})</h3>
+    ${mems.map(m=>`<div class="row"><b>${esc(pMap[m.user_id]?.full_name)} (${m.role})</b>${isMod && m.user_id!==me.id ? `<div style="display:flex;gap:4px"><button class="btn-out" onclick="makeGrpMod(${g.id},'${m.user_id}')">Mod</button><button class="btn-red" onclick="remGrpMem(${g.id},'${m.user_id}')">✕</button></div>` : ''}</div>`).join('')}
+    <button class="btn-out" style="width:100%;margin-top:10px;justify-content:center" onclick="closeModal()">ዕጸው</button>`);
+}
+async function inviteToGrp(gid) { const u = document.getElementById('invSel').value; await sb.from('group_invitations').upsert({ group_id: gid, inviter_id: me.id, invitee_id: u, status: 'pending' }, { onConflict: 'group_id,invitee_id' }); showToast('📩 ዕድመ ተላኢኹ!'); closeModal(); }
+async function apprGrpReq(rid, gid, uid) { await sb.from('group_requests').update({ status: 'approved' }).eq('id', rid); await sb.from('group_members').insert({ group_id: gid, user_id: uid }); await loadDirectory(); openGroupManageModal(true); }
+async function makeGrpMod(gid, uid) { await sb.from('group_members').update({ role: 'moderator' }).match({ group_id: gid, user_id: uid }); await loadDirectory(); openGroupManageModal(true); }
+async function remGrpMem(gid, uid) { await sb.from('group_members').delete().match({ group_id: gid, user_id: uid }); await loadDirectory(); openGroupManageModal(true); }
+
+// ---------------- LIVE MESSENGER (REALTIME + 2.5s SYNC + TYPING + READ RECEIPTS + REPLY/EDIT/REACT) ----------------
+function setChatMode(m) {
+  chatMode = m;
+  document.getElementById('cmPub').classList.toggle('on', m === 'public');
+  document.getElementById('cmDM').classList.toggle('on', m === 'dm');
+  if (m === 'public') {
+    document.getElementById('dmPicker').classList.add('hidden');
+    document.getElementById('chatCard').classList.remove('hidden');
+    document.getElementById('dmArchBtn').classList.add('hidden');
+    document.getElementById('grpChatSel').classList.toggle('hidden', document.getElementById('grpChatSel').options.length <= 1);
+    const g = groups.find(x => x.id == chatGrpId);
+    document.getElementById('chatHead').innerText = g ? `👥 ${g.name}` : '🌐 ናይ ማሕበር ዕላል';
+    document.getElementById('chatStatus').innerText = 'Live Community Chat';
+    loadChat();
+  } else showDmPicker();
+}
+function switchGrpChat(v) { chatGrpId = v ? Number(v) : null; setChatMode('public'); }
+function toggleArchView() { showArchived = !showArchived; document.getElementById('archBtn').innerText = showArchived ? '💬 Active' : '📦 Archived'; renderDmContacts(); }
+function showDmPicker() { dmUser = null; document.getElementById('dmPicker').classList.remove('hidden'); document.getElementById('chatCard').classList.add('hidden'); renderDmContacts(); }
+
+async function renderDmContacts() {
+  const { data: dms } = await sb.from('direct_messages').select('*').or(`sender_id.eq.${me.id},receiver_id.eq.${me.id}`).order('created_at', { ascending: false }).limit(200);
+  const list = dms || [], q = (document.getElementById('dmSearchIn')?.value || '').toLowerCase();
+  const unreadTotal = list.filter(m => m.receiver_id === me.id && !m.read_at && !m.deleted).length;
+  ['dmBdg', 'dmTopBdg'].forEach(id => { const el = document.getElementById(id); if (el) { el.innerText = unreadTotal; el.classList.toggle('hidden', unreadTotal === 0); } });
+
+  const others = profiles.filter(p => p.status === 'approved' && p.is_active !== false && p.id !== me.id && !isBlockedPair(me.id, p.id) && (p.full_name.toLowerCase().includes(q) || (p.username || '').toLowerCase().includes(q)));
+  document.getElementById('dmList').innerHTML = others.map(u => {
+    const conv = list.filter(m => m.sender_id === u.id || m.receiver_id === u.id);
+    const last = conv[0], isArch = last?.archived_by?.includes(me.id);
+    if (showArchived ? !isArch : isArch) return '';
+    const un = conv.filter(m => m.sender_id === u.id && !m.read_at).length;
+    return `<div class="row" style="cursor:pointer" onclick="startDM('${u.id}')">
+      <div style="display:flex;gap:9px;align-items:center">${avHtml(u)}<div><b>${esc(u.full_name)}</b><div class="mut">${last ? esc(last.deleted ? '🚫 ተሰሪዙ' : (last.message || '📸 Media')) : 'ሓዱሽ ዕላል ጀምር'}</div></div></div>
+      ${un ? `<span class="pill fast">${un}</span>` : '<span class="mut">→</span>'}
+    </div>`;
+  }).join('') || '<p class="mut">ሰብ የለን</p>';
+}
+
+function startDM(uid) {
+  dmUser = profiles.find(p => p.id === uid); if (!dmUser) return;
+  chatMode = 'dm';
+  document.getElementById('cmPub').classList.remove('on'); document.getElementById('cmDM').classList.add('on');
+  document.getElementById('dmPicker').classList.add('hidden'); document.getElementById('chatCard').classList.remove('hidden');
+  document.getElementById('dmArchBtn').classList.remove('hidden'); document.getElementById('grpChatSel').classList.add('hidden');
+  document.getElementById('chatHead').innerText = '🔒 ' + dmUser.full_name;
+  const on = dmUser.last_seen_at && (Date.now() - new Date(dmUser.last_seen_at).getTime() < 120000);
+  document.getElementById('chatStatus').innerText = on ? '🟢 Online' : `Last active: ${dmUser.last_seen_at ? new Date(dmUser.last_seen_at).toLocaleTimeString() : 'Offline'}`;
+  goTab('chat'); setupTypingChannel(); loadChat();
+}
+
+function setupTypingChannel() {
+  if (typingChannel) sb.removeChannel(typingChannel);
+  if (!dmUser) return;
+  const pair = [me.id, dmUser.id].sort().join('_');
+  typingChannel = sb.channel('typ-' + pair)
+    .on('broadcast', { event: 'typing' }, ({ payload }) => {
+      if (payload.uid === dmUser?.id) {
+        document.getElementById('chatStatus').innerText = '✍️ ይጽሕፍ ኣሎ (Typing...)';
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(() => { if (dmUser) document.getElementById('chatStatus').innerText = '🟢 Online'; }, 2500);
+      }
+    }).subscribe();
+}
+function sendTypingSignal() { if (typingChannel && dmUser) typingChannel.send({ type: 'broadcast', event: 'typing', payload: { uid: me.id } }); }
+
+async function loadChat() {
+  if (chatMode === 'dm' && dmUser) {
+    const { data } = await sb.from('direct_messages').select('*').or(`and(sender_id.eq.${me.id},receiver_id.eq.${dmUser.id}),and(sender_id.eq.${dmUser.id},receiver_id.eq.${me.id})`).order('created_at').limit(80);
+    currentMsgs = data || [];
+    const unreadIds = currentMsgs.filter(m => m.receiver_id === me.id && !m.read_at).map(m => m.id);
+    if (unreadIds.length) sb.from('direct_messages').update({ read_at: new Date().toISOString() }).in('id', unreadIds).then(() => renderDmContacts());
+  } else {
+    let q = sb.from('chat_messages').select('*').order('created_at').limit(80);
+    q = chatGrpId ? q.eq('group_id', chatGrpId) : q.is('group_id', null);
+    const { data } = await q; currentMsgs = data || [];
+  }
+  renderCurrentChat();
+  if (!chatPollTimer) {
+    chatPollTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !document.getElementById('tab-chat').classList.contains('hidden') && !document.getElementById('chatCard').classList.contains('hidden')) {
+        loadChat();
+      }
+    }, 2500);
+  }
+}
+
+function renderCurrentChat() {
+  const q = (document.getElementById('inChatSearch')?.value || '').toLowerCase(), box = document.getElementById('chatBox');
+  const mMap = Object.fromEntries(currentMsgs.map(m => [m.id, m]));
+  const list = currentMsgs.filter(m => !q || (m.message || '').toLowerCase().includes(q));
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  box.innerHTML = list.map(m => {
+    const isMe = (m.sender_id || m.user_id) === me.id, isDM = chatMode === 'dm';
+    const rep = m.reply_to_id && mMap[m.reply_to_id] ? `<div class="bbl-quote">↩️ ${esc(mMap[m.reply_to_id].message || 'Media')}</div>` : '';
+    const txt = m.deleted ? '<i class="mut">🚫 መልእኽቲ ተሰሪዙ</i>' : esc(m.message || '');
+    const img = !m.deleted && m.media_url ? `<img src="${esc(m.media_url)}" onclick="openImgModal('${esc(m.media_url)}')"/>` : '';
+    const fl = !m.deleted && m.file_url ? `<a href="${esc(m.file_url)}" target="_blank" class="file-pill">📎 ${esc(m.file_name || 'File')}</a>` : '';
+    const acts = isDM && !m.deleted ? `<div class="bbl-acts">
+      <button class="btn-ghost" style="padding:0 3px" onclick="setReply(${m.id},'${esc((m.message||'Media').slice(0,25))}')">↩️</button>
+      <button class="btn-ghost" style="padding:0 3px" onclick="reactDM(${m.id},'❤️')">❤️</button>
+      <button class="btn-ghost" style="padding:0 3px" onclick="forwardDM(${m.id})">➡️</button>
+      ${isMe ? `<button class="btn-ghost" style="padding:0 3px" onclick="editDM(${m.id})">✏️</button><button class="btn-ghost" style="padding:0 3px" onclick="delDM(${m.id})">🗑️</button>` : ''}
+    </div>` : '';
+    return `<div class="bbl ${isMe ? 'm' : 'o'}">
+      ${!isMe && !isDM ? `<div style="font-size:10.5px;color:var(--gold);font-weight:700">${esc(m.sender_name)}</div>` : ''}
+      ${rep}<div>${txt}</div>${img}${fl}
+      <div class="bbl-meta">${m.reaction ? `<span>${esc(m.reaction)}</span>` : ''}${m.edited ? '<span>(edited)</span>' : ''}<span>${new Date(m.created_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}</span>${isMe && isDM ? `<span>${m.read_at ? '✓✓' : '✓'}</span>` : ''}</div>
+      ${acts}
+    </div>`;
+  }).join('') || '<p class="mut" style="text-align:center;margin-top:20px">ሰላም በሉ! 👋</p>';
+  if (nearBottom || !box.dataset.loaded) { box.scrollTop = box.scrollHeight; box.dataset.loaded = '1'; }
+}
+
+function setReply(id, prev) { replyTo = id; document.getElementById('replyBar').classList.remove('hidden'); document.getElementById('replyTxt').innerText = '↩️ ' + prev; }
+function clearReply() { replyTo = null; document.getElementById('replyBar').classList.add('hidden'); }
+
+async function sendChat(media_url = '', file_url = '', file_name = '') {
+  const el = document.getElementById('chatIn'), msg = el.value.trim();
+  if (!msg && !media_url && !file_url) return;
+  el.value = ''; const repId = replyTo; clearReply();
+  if (chatMode === 'dm' && dmUser) {
+    const temp = { id: 't' + Date.now(), sender_id: me.id, receiver_id: dmUser.id, message: msg, media_url, file_url, file_name, reply_to_id: repId, created_at: new Date().toISOString() };
+    currentMsgs.push(temp); renderCurrentChat();
+    await sb.from('direct_messages').insert({ sender_id: me.id, receiver_id: dmUser.id, message: msg, media_url, file_url, file_name, reply_to_id: repId });
+  } else {
+    const temp = { id: 't' + Date.now(), user_id: me.id, sender_name: myProf.full_name, message: msg, media_url, created_at: new Date().toISOString() };
+    currentMsgs.push(temp); renderCurrentChat();
+    await sb.from('chat_messages').insert({ user_id: me.id, sender_name: myProf.full_name, message: msg, group_id: chatGrpId, media_url });
+  }
+  loadChat();
+}
+async function sendChatMedia(inp, kind) {
+  const f = inp.files[0]; if (!f) return;
+  if (kind === 'file' && f.size > 2097152) return alert('ፋይል ካብ 2 MB ክዓቢ የብሉን።');
+  if (kind === 'image') sendChat(await uploadStorage(await compressImg(f, 800, 0.7, false), 'jpg'));
+  else sendChat('', await uploadStorage(f, f.name.split('.').pop() || 'bin'), f.name);
+}
+async function editDM(id) { const t = prompt('መልእኽቲ ኣስተኻኽል:'); if (!t?.trim()) return; await sb.from('direct_messages').update({ message: t.trim(), edited: true }).eq('id', id); loadChat(); }
+async function delDM(id) { await sb.from('direct_messages').update({ deleted: true, message: '' }).eq('id', id); loadChat(); }
+async function reactDM(id, r) { await sb.from('direct_messages').update({ reaction: r }).eq('id', id); loadChat(); }
+function forwardDM(id) {
+  const m = currentMsgs.find(x => x.id === id); if (!m) return;
+  const opts = profiles.filter(p => p.status === 'approved' && p.id !== me.id).map(p => `<div class="row" onclick="doForward('${p.id}',${id})"><b>${esc(p.full_name)}</b><span>➡️</span></div>`).join('');
+  openModal(`<h3>➡️ ንመን ከተመሓላልፎ?</h3>${opts}<button class="btn-out" style="width:100%;margin-top:8px;justify-content:center" onclick="closeModal()">ዕጸው</button>`);
+}
+async function doForward(uid, mid) {
+  const m = currentMsgs.find(x => x.id === mid);
+  await sb.from('direct_messages').insert({ sender_id: me.id, receiver_id: uid, message: m.message, media_url: m.media_url || '', file_url: m.file_url || '', file_name: m.file_name || '' });
+  closeModal(); showToast('➡️ ተመሓላሊፉ!');
+}
+async function archiveCurrentDM() {
+  if (!currentMsgs.length || !dmUser) return;
+  const last = currentMsgs[currentMsgs.length - 1], arr = Array.from(new Set([...(last.archived_by || []), me.id]));
+  await sb.from('direct_messages').update({ archived_by: arr }).eq('id', last.id);
+  showDmPicker(); showToast('📦 Archived!');
+}
+
+function onRealtimeDM(payload) {
+  const row = payload.new;
+  if (chatMode === 'dm' && dmUser && row && ((row.sender_id === dmUser.id && row.receiver_id === me.id) || (row.sender_id === me.id && row.receiver_id === dmUser.id))) {
+    loadChat();
+  } else { renderDmContacts(); }
+}
+function onRealtimeGroupChat(payload) {
+  const row = payload.new;
+  if (chatMode === 'public' && (row.group_id || null) === (chatGrpId || null)) loadChat();
+}
