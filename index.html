@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ti">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#050507" />
+  <title>ደብረ መድሃኒት ዓድዋ | ምድሓን</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="./config.js"></script>
+</head>
+<body>
+  <div id="toastBox"></div>
+
+  <header>
+    <div class="brand" onclick="goTab('chat')">
+      <div class="logo-box" id="hdrLogo"></div>
+      <div>
+        <div class="b-title">ምድሓን</div>
+        <div class="b-sub">ደብረ መድሃኒት ዓድዋ</div>
+      </div>
+    </div>
+    <div class="hdr-btns">
+      <button id="admTopBtn" class="ico-btn hidden" onclick="openAdminTab()" title="Admin Analysis">🛡️</button>
+      <button id="notifBtn" class="ico-btn hidden" onclick="openNotifs()" title="Notifications">🔔<span id="notifBdg" class="bdg hidden">0</span></button>
+      <button id="installHdr" class="ico-btn hidden" onclick="installPWA()" title="Install App">📲</button>
+      <button id="logoutBtn" class="ico-btn hidden" onclick="logout()" title="Logout">🚪</button>
+    </div>
+  </header>
+
+  <!-- AUTH SCREEN (Username + Password + Strict Owner Approval) -->
+  <section id="authScreen" class="center-box card">
+    <div class="hero-logo" id="authLogo"></div>
+    <h2>እንቋዕ ብደሓን መጻእኩም</h2>
+    <p class="mut" style="margin-bottom:12px">ደብረ መድሃኒት ዓድዋ — መተግበሪ <b>ምድሓን</b>። ሓዱሽ ኣባል ብፍቓድ ኣመሓዳሪ (Owner) ጥራይ ይኣቱ።</p>
+    <div style="display:flex;flex-direction:column;gap:9px;text-align:left">
+      <input id="fnIn" type="text" placeholder="ምሉእ ስም (Full Name — ንምዝገባ)" />
+      <input id="usrIn" type="text" placeholder="Username (ንኣብነት: dawit21) ወይ Owner Email" />
+      <input id="pwIn" type="password" placeholder="Password (6+ ፊደላት)" />
+      <button class="btn" id="loginBtn" onclick="signIn()">⚡ እቶ (Login)</button>
+      <button class="btn-out" id="regBtn" style="justify-content:center;padding:10px" onclick="signUp()">ሓዱሽ ኣባል ተመዝገብ (Request to Join)</button>
+      <p id="authMsg" class="mut" style="color:var(--gold);text-align:center"></p>
+    </div>
+  </section>
+
+  <!-- PENDING SCREEN -->
+  <section id="pendingScreen" class="center-box card hidden">
+    <div class="hero-logo" id="pendLogo"></div>
+    <h2 id="pendTitle">⏳ ፍቓድ ኣመሓዳሪ ይጽበ ኣሎ</h2>
+    <p id="pendDesc" class="mut" style="margin:10px 0 16px">ሕቶኹም ናብ ኣመሓዳሪ ተላኢኹ ኣሎ። ምስ ኣጽደቐልኩም እዚ ገጽ ባዕሉ ክኽፈት እዩ!</p>
+    <div style="display:flex;gap:8px;justify-content:center">
+      <button class="btn" onclick="checkUserSession()">🔄 ኣረጋግጽ</button>
+      <button class="btn-out" onclick="logout()">ውጻእ</button>
+    </div>
+  </section>
+
+  <!-- MAIN APP (CLEAN & FAST 4-TAB WORKSPACE) -->
+  <main id="appArea" class="wrap hidden" style="max-width:640px;margin:0 auto;padding:11px">
+    <div id="liveAdminAlert" class="card hidden" style="background:var(--gsoft);border-color:var(--gold)"></div>
+    <div id="installBanner" class="card hidden" style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--gsoft)">
+      <div><b style="color:var(--gold);font-size:12.5px">📲 መተግበሪ "ምድሓን" ኣብ ስልክኻ ኣእቱ</b><div class="mut">ከም ናይ ስልኪ App ይኽፈት</div></div>
+      <button class="btn" onclick="installPWA()">Install</button>
+    </div>
+
+    <!-- TAB 1: CHATBOX (GROUP CHATBOX + PRIVATE 1-ON-1) -->
+    <section id="tab-chat">
+      <div class="seg">
+        <button id="cmPub" class="on" onclick="setChatMode('public')">👥 ናይ ጉጅለ ዕላል (Group Chat)</button>
+        <button id="cmDM" onclick="setChatMode('dm')">🔒 ብሕታዊ ዕላል (Private DM)</button>
+      </div>
+
+      <div id="dmPicker" class="card hidden">
+        <h2>💬 ምስ መን ክትዘራረብ? (Open Profile / DM)</h2>
+        <input id="dmSearchIn" type="search" placeholder="🔍 ስም ወይ @username ድለ..." oninput="renderDmContacts()" style="margin:7px 0" />
+        <div id="dmList"></div>
+      </div>
+
+      <div id="chatCard" class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;gap:6px">
+          <div>
+            <b id="chatHead" style="color:var(--gold)">👥 ናይ ማሕበር ዕላል</b>
+            <div id="chatStatus" class="mut" style="font-size:11px"></div>
+          </div>
+          <div style="display:flex;gap:5px;align-items:center">
+            <select id="grpChatSel" style="width:auto;padding:5px 7px;font-size:12px" onchange="switchGrpChat(this.value)"></select>
+            <button id="dmBack" class="btn-out hidden" onclick="showDmPicker()">← ኩሎም</button>
+          </div>
+        </div>
+        <div id="chatBox" class="chat-box"></div>
+        <div id="replyBar" class="row hidden" style="margin:6px 0;padding:6px 9px"><span id="replyTxt" class="mut"></span><button class="btn-red" onclick="clearReply()">✕</button></div>
+        <div style="display:flex;gap:6px;margin-top:8px;align-items:center">
+          <input id="chatIn" type="text" placeholder="መልእኽቲ ጽሓፍ..." oninput="sendTypingSignal()" onkeydown="if(event.key==='Enter') sendChat()" />
+          <button class="btn" onclick="sendChat()">ልኣኽ</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: GROUPS & MEMBERS (TAP PROFILE -> SEND PRIVATE MESSAGE) -->
+    <section id="tab-groups" class="hidden">
+      <div class="seg">
+        <button class="on" onclick="subGrpTab('groups',this)">👥 ጉጅለታት (Groups)</button>
+        <button onclick="subGrpTab('members',this)">👤 ኣባላት (Profiles & DM)</button>
+      </div>
+
+      <div id="sub-groups">
+        <div class="card">
+          <h2>➕ ሓዱሽ ጉጅለ ፍጠር (Create Group)</h2>
+          <div style="display:flex;flex-direction:column;gap:7px;margin-top:7px">
+            <input id="gNameIn" type="text" placeholder="ስም ጉጅለ (ንኣብነት፡ መዘምራን፣ መጽናዕቲ)" />
+            <input id="gDescIn" type="text" placeholder="ሓጺር መብርሂ (Description)" />
+            <button class="btn" onclick="createGroup()">ጉጅለ ፍጠር</button>
+          </div>
+        </div>
+        <div class="card"><h2>👥 ኩሎም ጉጅለታት (Tap Open to Chat)</h2><div id="grpList"></div></div>
+      </div>
+
+      <div id="sub-members" class="card hidden">
+        <h2>👤 ኣባላት ደብረ መድሃኒት ዓድዋ</h2>
+        <p class="mut" style="margin-bottom:6px">ፕሮፋይል ንምርኣይ ወይ ብሕታዊ መልእኽቲ ንምልኣኽ ኣብ ስም ጠውቕ:</p>
+        <input id="memSearch" type="search" placeholder="🔍 ስም ወይ @username ድለ..." oninput="renderMembers()" style="margin-bottom:8px" />
+        <div id="memList"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: SPIRITUAL SCHEDULE & MATCHING DATA ANALYSIS -->
+    <section id="tab-sched" class="hidden">
+      <div id="dailyVerseBox" class="card" style="background:linear-gradient(135deg,rgba(229,184,75,.18),#121218);border-color:var(--gold)">
+        <div style="font-size:11px;color:var(--gold);font-weight:700">✨ ናይ ሎሚ መንፈሳዊ መልእኽቲ</div>
+        <div id="dailyVerseTxt" style="font-size:13.5px;margin-top:4px;font-weight:600">🙏 ጸሎትን ፍቕርን መሰረት ህይወት እዩ።</div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <h2>🙏 ናይ ሎሚ መንፈሳዊ መደብ</h2>
+          <span id="ethDateBadge" class="pill med"></span>
+        </div>
+        <div id="feastBanner" class="mut" style="color:var(--gold2);margin:4px 0 6px;font-weight:600"></div>
+        <p class="mut" style="margin-bottom:4px">ዝወዳእካዮ ጠውቕ፣ ብቀጥታ ናብ ኣመሓዳሪ ይስደድ:</p>
+
+        <div class="row" id="r-morning_prayer"><div><b>🌅 12:30 ንግሆ — ጸሎተ ንግሆ</b><div class="mut">አቡነ ዘበሰማያትን ምስጋናን (5–10 ደቂቕ)</div></div><button class="btn" id="b-morning_prayer" onclick="togLog('morning_prayer')">Submit</button></div>
+        <div class="row" id="r-midday_prayer"><div><b>☀️ 6:00 ቀትሪ — ናይ ቀትሪ ጸሎት</b><div class="mut">ቅድሚ ምሳ ናይ 1 ደቂቕ ጸሎት</div></div><button class="btn" id="b-midday_prayer" onclick="togLog('midday_prayer')">Submit</button></div>
+        <div class="row" id="r-evening_slot"><div><b>🕯️ 2:00 ምሸት — ምሸታዊ መደብ</b><div class="mut">ንባብ መጽሓፍ ቅዱስ / ነዊሕ ጸሎት (15–20 ደቂቕ)</div></div><button class="btn" id="b-evening_slot" onclick="togLog('evening_slot')">Submit</button></div>
+        <div class="row" id="r-night_prayer"><div><b>🌙 4:00 ለይቲ — ናይ ለይቲ ጸሎት</b><div class="mut">ምስጋናን ይቕሬታን ቅድሚ ድቃስ (5 ደቂቕ)</div></div><button class="btn" id="b-night_prayer" onclick="togLog('night_prayer')">Submit</button></div>
+        <div class="row" id="r-fasting"><div><b>🕊️ ጾም <span id="fastDayHint" class="mut"></span></b><div class="mut">ብመደብ እዛ መዓልቲ ወይ ዓበይቲ ኣጽዋማት ጾይመ</div></div><button class="btn" id="b-fasting" onclick="togLog('fasting')">Submit</button></div>
+        <div class="row" id="r-confession"><div><b>✝️ ንስሓ (ኣቦ ንስሓ)</b><div class="mut">ዕለት 27–28 (10:00 ድ.ቀ)</div></div><button class="btn" id="b-confession" onclick="togLog('confession')">Submit</button></div>
+        <div class="row" id="r-liturgy_communion"><div><b>⛪ ቅዳሴን ቅዱስ ቁርባንን</b><div class="mut">ሰንበት (12:00–3:00 ንግሆ) ወይ ዕለት 29</div></div><button class="btn" id="b-liturgy_communion" onclick="togLog('liturgy_communion')">Submit</button></div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h2>📊 ናይ ውልቀይ ትንተና (Analysis)</h2>
+          <span id="myRatingPill" class="pill poor">Poor</span>
+        </div>
+        <div style="margin-top:8px"><div style="display:flex;justify-content:space-between;font-size:12px"><span>ናይ ሎሚ መደብ (Today)</span><b id="lblTodayScore">0%</b></div><div class="pbar"><div class="pfill" id="barToday" style="width:0%"></div></div></div>
+        <div style="margin-top:8px"><div style="display:flex;justify-content:space-between;font-size:12px"><span>ሰሙናዊ ትንተና (Weekly)</span><b id="lblWeekScore">0%</b></div><div class="pbar"><div class="pfill" id="barWeek" style="width:0%"></div></div></div>
+        <div class="mut" id="lblMonthSum" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h2>📅 ናይ ሎሚ ሰሙናዊን ወርሓዊን መደብ</h2>
+        <div id="todayPlanHighlight" style="background:var(--gsoft);border:1px solid var(--gold);border-radius:10px;padding:10px;margin:7px 0;font-size:12.5px"></div>
+        <details><summary style="color:var(--gold);font-weight:700;cursor:pointer;font-size:12.5px">📖 ምሉእ ሰሙናዊን ወርሓዊን መደብ ርአ</summary>
+          <div class="mut" style="margin-top:7px;display:flex;flex-direction:column;gap:5px">
+            <div><b>ሰኑይ / ሓሙስ:</b> ንባብ መጽሓፍ ቅዱስ (1–2 ምዕራፍ @ 2:00 ምሸት) • ጾም የብሉን</div>
+            <div><b>ሰሉስ:</b> ፈኲስ ጾም (ናይ ጾም ምሳ @ 6:00 ቀትሪ) + 15 ደቂቕ ጸሎት</div>
+            <div><b>ረቡዕ / ዓርቢ:</b> ጾመ ድኅነት + መዝሙረ ዳዊት/ይቕሬታ @ 2:00 ምሸት</div>
+            <div><b>ቀዳም:</b> 2–3 ምዕራፍ ንባብ @ 4:00 ንግሆ • <b>ሰንበት:</b> ቅዳሴን ቅዱስ ቁርባንን (12:00–3:00 ንግሆ)</div>
+            <div><b>ዕለት 1–20:</b> ስሩዕ • <b>21–25:</b> ርእሰ-ምርመራ (25 ንኣቦ ንስሓ ደውል) • <b>27–28:</b> ንስሓ • <b>29:</b> ቅዱስ ቁርባን • <b>ጳጉሜን:</b> ፍሉይ ጾምን ጸሎትን</div>
+            <div><b>⚠️ ቅድሚ ቁርባን:</b> ካብ 6:00 ለይቲ ጾም፣ ዕርቂ ምስ ሰብ፣ መዓልቲ ስራሕ እንተኾይኑ ናብ ሰንበት ኣሰጋግር።</div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- TAB 4: PROFILE & OWNER ADMIN DASHBOARD -->
+    <section id="tab-prof" class="hidden">
+      <div class="card">
+        <h2 id="pName">ስም</h2>
+        <div id="pMeta" class="mut" style="margin-bottom:10px"></div>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <input id="edName" type="text" placeholder="ምሉእ ስም" />
+          <input id="edBio" type="text" placeholder="ብዛዕባኻ (Bio)" />
+          <input id="edLoc" type="text" placeholder="ቦታ (Location - ንኣብነት: Adwa)" />
+          <button class="btn" onclick="saveSimpleProf()">💾 ፕሮፋይል ኣሐድስ</button>
+        </div>
+      </div>
+
+      <!-- OWNER ADMIN DASHBOARD -->
+      <div id="adminBox" class="hidden">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <h2>🛡️ ናይ ኣመሓዳሪ ዳሽቦርድ</h2>
+            <button class="btn-out" onclick="loadAdmin()">🔄 Refresh</button>
+          </div>
+          <div style="display:flex;gap:6px;margin-top:9px">
+            <input id="admVerseIn" type="text" placeholder="✨ ናይ ሎሚ መንፈሳዊ መልእኽቲ ጽሓፍ..." />
+            <button class="btn" onclick="saveDailyVerse()">ኣሕትም</button>
+          </div>
+        </div>
+
+        <div class="card"><h3>⏳ ፍቓድ ሓተትቲ (Pending Users)</h3><div id="pendingList"></div></div>
+
+        <div class="card">
+          <h3>📈 መንፈሳዊ ትንተና (Analysis Filter)</h3>
+          <div class="seg" style="margin-top:8px">
+            <button class="on" onclick="setAdmFilter('all',this)">ኩሎም</button>
+            <button onclick="setAdmFilter('Excellent',this)">🟢 Excellent</button>
+            <button onclick="setAdmFilter('Medium',this)">🟡 Medium</button>
+            <button onclick="setAdmFilter('Poor',this)">🔴 Poor</button>
+          </div>
+          <div id="adminSummary" style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap"></div>
+          <div id="adminReports"></div>
+        </div>
+
+        <div class="card"><h3>👥 ኣባላት ምሕደራ (Manage / Remove Users)</h3><div id="adminUsersList"></div></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="appModal" class="modal hidden" onclick="if(event.target===this) closeModal()">
+    <div class="card modal-in" id="modalBody"></div>
+  </div>
+
+  <nav id="bNav" class="bnav hidden">
+    <button class="nb on" onclick="goTab('chat',this)"><span class="i">💬</span><span>ዕላል</span><span id="dmBdg" class="bdg hidden">0</span></button>
+    <button class="nb" onclick="goTab('groups',this)"><span class="i">👥</span><span>ጉጅለ</span></button>
+    <button class="nb" onclick="goTab('sched',this)"><span class="i">🙏</span><span>መደብ</span></button>
+    <button class="nb" onclick="goTab('prof',this)"><span class="i">👤</span><span>ፕሮፋይል</span><span id="admBdg" class="bdg hidden">0</span></button>
+  </nav>
+
+  <script src="./app.js"></script>
+</body>
+</html>
